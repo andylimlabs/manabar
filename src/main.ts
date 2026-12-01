@@ -332,9 +332,6 @@ function mapClaude(usage: Usage, raw: string): Meters {
   const limits = usage.limits ?? [];
   const session = limits.find((l) => l.kind === "session");
   const weeklies = limits.filter((l) => l.group === "weekly");
-  if (!session && !usage.five_hour) {
-    throw new Error(`no meters in response: ${raw.slice(0, 120)}`);
-  }
   const weekAll = weeklies.find((l) => l.kind === "weekly_all");
   const scoped = weeklies.filter((l) => l.kind === "weekly_scoped");
   // registry order = pill order: binding scoped meter first, then week
@@ -375,10 +372,19 @@ function mapClaude(usage: Usage, raw: string): Meters {
       console.warn("manabar: unknown limit kind", l.kind);
     }
   }
+  // Accounts without a session limit report weekly meters only (no
+  // `session` entry, five_hour null): the strip stands alone, same as a
+  // Codex weekly-only plan. Only a payload with no meters at all is an error.
+  const hasSession = !!session || !!usage.five_hour;
+  if (!hasSession && strip.length === 0) {
+    throw new Error(`no meters in response: ${raw.slice(0, 120)}`);
+  }
   return {
     sessionLeft: session
       ? 100 - session.percent
-      : 100 - (usage.five_hour?.utilization ?? 0),
+      : usage.five_hour
+        ? 100 - (usage.five_hour.utilization ?? 0)
+        : null,
     sessionReset: session?.resets_at
       ? new Date(session.resets_at)
       : usage.five_hour?.resets_at

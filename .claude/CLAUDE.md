@@ -21,7 +21,7 @@ Naming: the product is "ManaBar" (TitleCase, Apple convention) everywhere a pers
 
 ## Provider facts
 
-- Claude: `https://api.anthropic.com/api/oauth/usage`, Bearer token from the macOS Keychain entry `Claude Code-credentials` (`.claudeAiOauth.accessToken`), header `anthropic-beta: oauth-2025-04-20`. The `limits[]` array is the source of truth (session / weekly_all / weekly_scoped; `is_active` marks the binding limit).
+- Claude: `https://api.anthropic.com/api/oauth/usage`, Bearer token from the macOS Keychain entry `Claude Code-credentials` (`.claudeAiOauth.accessToken`), header `anthropic-beta: oauth-2025-04-20`. The `limits[]` array is the source of truth (session / weekly_all / weekly_scoped; `is_active` marks the binding limit). Accounts without a session limit return no `session` entry and `five_hour: null` (first seen 2026-11-30): `mapClaude` returns `sessionLeft: null` and the weekly strip stands alone, same as a Codex weekly-only plan. Only a payload with no meters at all is an error.
 - Codex: `https://chatgpt.com/backend-api/wham/usage`, Bearer token + `chatgpt-account-id` from `~/.codex/auth.json`. `rate_limit.primary_window` / `secondary_window` carry `used_percent` and `reset_at` (unix seconds). Plans with only a weekly window render a single bar.
 - Tokens are passed to curl via stdin (`-H @-`), never argv. Binaries are invoked by absolute path (`/usr/bin/curl`, `/usr/bin/security`).
 

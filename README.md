@@ -13,7 +13,7 @@ Website: [getmanabar.com](https://getmanabar.com)
 ## What it shows
 
 - The session meter (teal) that drains as you burn tokens, with ghost trails marking recent usage and a gold sweep plus a small toast when the window resets
-- Weekly meters (indigo, with the per-model cap in orange) sharing a strip with 14 half-day segments
+- Weekly meters (indigo, with the per-model cap in orange) sharing a strip with 14 half-day segments. Accounts with just weekly limits see only this strip
 - A readout pill: `session 74% · refills in 3h 53m | fable 69%  week 83% · resets in 6d 2h`
 - Gamer mode, if you prefer `74% mana left`: one toggle in the tray
 - Provider switch between Claude Code and Codex, plus HUD modes, sizes, and placement options

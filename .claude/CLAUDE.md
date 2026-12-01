@@ -15,7 +15,7 @@ Naming: the product is "ManaBar" (TitleCase, Apple convention) everywhere a pers
 
 - **One provider per HUD.** The tray Provider submenu switches between Claude and Codex; never a multi-provider dashboard. Claude is the default.
 - **Expandable, not dynamic.** Strip meters come from the curated registry in each provider mapper (`mapClaude`/`mapCodex`). Unknown API dimensions get `console.warn`, never auto-rendered; supporting one is a deliberate registry entry with a chosen label and color.
-- **Only the main window polls.** The usage endpoints rate-limit aggressively: never poll faster than 60s, never let more than one window fetch. Secondary bars read the Rust-side cache (`cached_usage`) on a local 5s poll; never trust window-to-window events for data.
+- **Only the main window polls.** The usage endpoints rate-limit aggressively: never poll faster than 60s, never let more than one window fetch. Secondary bars read the Rust-side cache (`cached_usage`) on a local 5s poll; never trust window-to-window events for data. A provider whose fetch fails transiently (429, 5xx, network) is paused on its own in Rust (`gated`, 2/4/8/10 minutes) while the other keeps the 60s cadence; `<provider>_failures` in the envelope dims the readout at three in a row. Sign-in states (not signed in, expired) are never paused.
 - Data minimization at the Rust boundary: `fetch_usage` projects provider payloads down to the fields the HUD renders before anything is cached or crosses to a webview.
 - Position math in LOGICAL coordinates only (mixed-DPI displays).
 

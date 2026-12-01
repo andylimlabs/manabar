@@ -223,6 +223,67 @@ fn query_codex(token: &str, account_id: &str) -> Result<String, String> {
         .map_err(|e| format!("codex parse: {e}"))
 }
 
+/// Per-provider fetch gate. A transient failure (429, 5xx, network) pauses
+/// that provider alone, so a rate-limited endpoint is not asked again every
+/// poll and the other provider keeps its 60s cadence. `failures` rides in
+/// the envelope so every bar can dim a readout that is running on kept data.
+struct Gate {
+    failures: u32,
+    next_at: u128,
+    last_err: String,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Gate { failures: 0, next_at: 0, last_err: String::new() }
+    }
+}
+
+static CLAUDE_GATE: Mutex<Gate> = Mutex::new(Gate::new());
+static CODEX_GATE: Mutex<Gate> = Mutex::new(Gate::new());
+
+const POLL_MS: u128 = 60_000;
+const MAX_BACKOFF_MS: u128 = 10 * 60_000;
+/// The frontend polls every 60s plus the fetch time: open the gate a little
+/// early so the poll that lands on the boundary is not skipped.
+const GATE_SLACK_MS: u128 = 5_000;
+
+/// Not signed in and sign-in expired are states, not failures: they cost no
+/// retry budget and must clear on the very next poll after the user acts.
+fn is_definitive(err: &str) -> bool {
+    err.starts_with(NO_CREDS) || err.starts_with(EXPIRED)
+}
+
+/// 2, 4, 8, then 10 minutes: the same curve the frontend uses when a whole
+/// fetch fails.
+fn backoff_ms(failures: u32) -> u128 {
+    (POLL_MS << failures.min(8)).min(MAX_BACKOFF_MS)
+}
+
+fn gated(
+    gate: &Mutex<Gate>,
+    now: u128,
+    fetch: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    {
+        let g = gate.lock().unwrap();
+        if now < g.next_at {
+            return Err(g.last_err.clone());
+        }
+    }
+    let result = fetch();
+    let mut g = gate.lock().unwrap();
+    match &result {
+        Err(e) if !is_definitive(e) => {
+            g.failures += 1;
+            g.next_at = now + backoff_ms(g.failures) - GATE_SLACK_MS;
+            g.last_err = e.clone();
+        }
+        _ => *g = Gate::new(),
+    }
+    result
+}
+
 fn cache_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path()
         .app_config_dir()
@@ -272,8 +333,13 @@ fn save_cache(app: &AppHandle, body: &str) {
 #[tauri::command]
 async fn fetch_usage(app: AppHandle) -> Result<String, String> {
     let result = tauri::async_runtime::spawn_blocking(|| {
-        let claude = keychain_token().and_then(|t| query_usage(&t));
-        let codex = read_codex_auth().and_then(|(t, a)| query_codex(&t, &a));
+        let now = unix_ms();
+        let claude = gated(&CLAUDE_GATE, now, || {
+            keychain_token().and_then(|t| query_usage(&t))
+        });
+        let codex = gated(&CODEX_GATE, now, || {
+            read_codex_auth().and_then(|(t, a)| query_codex(&t, &a))
+        });
         match (&claude, &codex) {
             // an expired sign-in is a definitive state, not a transient
             // failure: deliver it as an envelope so the HUD can say what to
@@ -343,6 +409,8 @@ async fn fetch_usage(app: AppHandle) -> Result<String, String> {
                     "codex": project_codex(keep(parse(&codex), "codex")),
                     "claude_error": err_of(&claude),
                     "codex_error": err_of(&codex),
+                    "claude_failures": CLAUDE_GATE.lock().unwrap().failures,
+                    "codex_failures": CODEX_GATE.lock().unwrap().failures,
                 })
                 .to_string())
             }
@@ -852,4 +920,95 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running manabar");
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const RATE_LIMITED: &str = "http 429: rate_limit_error";
+
+    /// Replay of 2026-11-30: Claude's usage endpoint answered 429 while Codex
+    /// kept succeeding. The app asked Claude again on every 60s poll and the
+    /// bar showed the kept numbers as fresh.
+    #[test]
+    fn replay_2026_11_30_claude_429_backs_off_and_counts() {
+        let gate = Mutex::new(Gate::new());
+        let calls = Cell::new(0u32);
+        let poll = |now: u128, answer: Result<String, String>| {
+            gated(&gate, now, || {
+                calls.set(calls.get() + 1);
+                answer
+            })
+        };
+        let rate_limited = || Err(RATE_LIMITED.to_string());
+
+        // t=0: first 429 is a real request and opens a 2 minute pause
+        assert_eq!(poll(0, rate_limited()), rate_limited());
+        assert_eq!((calls.get(), gate.lock().unwrap().failures), (1, 1));
+
+        // t=60s: skipped, the bar still learns why via the same error
+        assert_eq!(poll(60_000, rate_limited()), rate_limited());
+        assert_eq!((calls.get(), gate.lock().unwrap().failures), (1, 1));
+
+        // t=120s: asked again, still 429, pause grows to 4 minutes
+        assert_eq!(poll(120_000, rate_limited()), rate_limited());
+        assert_eq!((calls.get(), gate.lock().unwrap().failures), (2, 2));
+        for t in [180_000, 240_000, 300_000] {
+            let _ = poll(t, rate_limited());
+        }
+        assert_eq!(calls.get(), 2);
+
+        // t=360s: third strike, which is where the readout dims
+        let _ = poll(360_000, rate_limited());
+        assert_eq!((calls.get(), gate.lock().unwrap().failures), (3, 3));
+
+        // the endpoint recovers at the next allowed attempt: counters clear
+        // and the following poll goes straight through
+        let _ = poll(840_000, Ok("{}".to_string()));
+        assert_eq!((calls.get(), gate.lock().unwrap().failures), (4, 0));
+        let _ = poll(900_000, Ok("{}".to_string()));
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn backoff_curve_matches_the_frontend_and_caps_at_ten_minutes() {
+        let minutes: Vec<u128> = (1..=6).map(|f| backoff_ms(f) / 60_000).collect();
+        assert_eq!(minutes, [2, 4, 8, 10, 10, 10]);
+        assert_eq!(backoff_ms(u32::MAX), MAX_BACKOFF_MS);
+    }
+
+    /// Opening Claude Code refreshes the token: the bar must pick that up on
+    /// the next poll, so sign-in states never pause the provider.
+    #[test]
+    fn sign_in_states_are_not_failures() {
+        for err in [
+            format!("{EXPIRED}: token expired, open Claude Code to refresh"),
+            format!("{NO_CREDS}: no Claude Code sign-in"),
+        ] {
+            let gate = Mutex::new(Gate::new());
+            let calls = Cell::new(0u32);
+            for t in [0u128, 60_000, 120_000] {
+                let r = gated(&gate, t, || {
+                    calls.set(calls.get() + 1);
+                    Err(err.clone())
+                });
+                assert_eq!(r, Err(err.clone()));
+            }
+            assert_eq!((calls.get(), gate.lock().unwrap().failures), (3, 0));
+        }
+    }
+
+    /// A sign-in that expires mid-pause clears the pause once it is seen.
+    #[test]
+    fn a_definitive_state_clears_an_earlier_pause() {
+        let gate = Mutex::new(Gate::new());
+        let _ = gated(&gate, 0, || Err(RATE_LIMITED.to_string()));
+        let expired = format!("{EXPIRED}: http 401, open Claude Code to refresh");
+        let _ = gated(&gate, 120_000, || Err(expired.clone()));
+        let g = gate.lock().unwrap();
+        assert_eq!((g.failures, g.next_at), (0, 0));
+    }
 }

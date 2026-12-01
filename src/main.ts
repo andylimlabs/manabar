@@ -66,7 +66,10 @@ type State = {
   pendingEl: HTMLElement | null;
   sessionReset: Date | null;
   strip: StripMeter[];
-  failures: number;
+  failures: number; // whole fetches that failed in a row: drives the poll delay
+  // fetches the ACTIVE provider failed in a row while the other one answered
+  // (from the envelope): its numbers are kept, not fresh
+  providerFailures: number;
   hasData: boolean;
   setupNeeded: boolean;
   providerGap: "" | "setup" | "expired" | "error"; // active provider absent from a good envelope
@@ -80,6 +83,7 @@ const state: State = {
   sessionReset: null,
   strip: [],
   failures: 0,
+  providerFailures: 0,
   hasData: false,
   setupNeeded: false,
   providerGap: "",
@@ -212,6 +216,13 @@ function countdown(to: Date | null): string {
 }
 
 function render() {
+  // only kept numbers read as stale: a status message stays at full strength
+  pill.classList.toggle(
+    "stale",
+    state.hasData &&
+      (state.failures >= MAX_FAILURES ||
+        state.providerFailures >= MAX_FAILURES),
+  );
   if (!state.hasData) {
     const providerName = provider === "codex" ? "Codex" : "Claude Code";
     label.textContent = state.setupNeeded
@@ -267,7 +278,6 @@ function render() {
   }
   pill.classList.toggle("crit", crit);
   pill.classList.toggle("warn", warn);
-  pill.classList.toggle("stale", state.failures >= MAX_FAILURES);
 
   const sessionTxt =
     left === null ? "" : lex().session(left, countdown(state.sessionReset));
@@ -459,6 +469,7 @@ function applyUsage(raw: string) {
         ? "expired"
         : "error";
     state.failures = 0;
+    state.providerFailures = 0;
     render();
     return;
   }
@@ -512,6 +523,8 @@ function applyUsage(raw: string) {
     }
   }
   state.failures = 0;
+  state.providerFailures =
+    (isEnvelope && Number(parsed[`${provider}_failures`])) || 0;
   state.setupNeeded = false;
   state.providerGap = "";
   state.hasData = true;

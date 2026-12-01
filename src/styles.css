@@ -324,8 +324,10 @@ body.no-mana #pill {
   color: #f27e7e;
 }
 
-#pill.stale {
-  color: rgba(255, 255, 255, 0.4);
+/* Kept numbers, not fresh ones: fade the whole readout. Every span in the
+   label sets its own color, so a color on #pill alone changes nothing. */
+#pill.stale #label {
+  opacity: 0.45;
 }
 
 /* Minimal HUD: readout only, dropped into the strips' spot at the screen edge */
